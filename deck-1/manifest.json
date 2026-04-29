@@ -1,0 +1,9 @@
+{
+  "title": "New Deck",
+  "slides": [
+    {
+      "file": "slides/slide-01.html",
+      "title": "Slide 1"
+    }
+  ]
+}

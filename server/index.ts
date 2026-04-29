@@ -21,6 +21,7 @@ import { listCheckpoints } from "./shadow-git.js";
 import { exportHistory } from "./history-export.js";
 import { importHistory } from "./history-import.js";
 import { getR2Config, saveR2Config, isR2Configured, shareResult, shareProcess, downloadShare, getApiKeys, saveApiKeys } from "./share.js";
+import { checkVercelStatus, buildRevealSite, deployToVercel, cleanupBuildDir } from "./deploy-vercel.js";
 
 const DEFAULT_PORT = 17007;
 
@@ -947,6 +948,69 @@ export function startServer(options: ServerOptions) {
     try {
       const body = await c.req.json<{ title?: string }>();
       const result = await shareProcess(workspace, body.title);
+      return c.json(result);
+    } catch (err: any) {
+      return c.json({ error: err.message }, 500);
+    }
+  });
+
+  // ── Vercel deploy ───────────────────────────────────────────────────
+
+  let _vercelStatusCache: { status: Awaited<ReturnType<typeof checkVercelStatus>>; ts: number } | null = null;
+
+  app.get("/api/deploy/vercel/status", async (c) => {
+    // Cache for 30 seconds
+    if (_vercelStatusCache && Date.now() - _vercelStatusCache.ts < 30_000) {
+      return c.json(_vercelStatusCache.status);
+    }
+    const status = await checkVercelStatus();
+    _vercelStatusCache = { status, ts: Date.now() };
+    return c.json(status);
+  });
+
+  let _revealBuildDir: string | null = null;
+
+  app.post("/api/deploy/vercel/build", async (c) => {
+    try {
+      const body = await c.req.json<{ contentSet?: string }>().catch(() => ({} as { contentSet?: string }));
+      // Clean up previous build
+      if (_revealBuildDir) cleanupBuildDir(_revealBuildDir);
+      const result = buildRevealSite(workspace, {
+        contentSet: body.contentSet,
+        slideWidth: options.initParams?.slideWidth as number,
+        slideHeight: options.initParams?.slideHeight as number,
+      });
+      if ("error" in result) return c.json({ error: result.error }, 400);
+      _revealBuildDir = result.outputDir;
+      return c.json({ success: true, title: result.title, slideCount: result.slideCount });
+    } catch (err: any) {
+      return c.json({ error: err.message }, 500);
+    }
+  });
+
+  app.get("/api/deploy/vercel/preview", (c) => {
+    if (!_revealBuildDir || !existsSync(join(_revealBuildDir, "index.html"))) {
+      return c.text("No build available. Trigger a build first.", 404);
+    }
+    const html = readFileSync(join(_revealBuildDir, "index.html"), "utf-8");
+    return c.html(html);
+  });
+
+  app.post("/api/deploy/vercel", async (c) => {
+    try {
+      if (!_revealBuildDir || !existsSync(join(_revealBuildDir, "index.html"))) {
+        // Build first if not already built
+        const body = await c.req.json<{ contentSet?: string }>().catch(() => ({} as { contentSet?: string }));
+        const buildResult = buildRevealSite(workspace, {
+          contentSet: body.contentSet,
+          slideWidth: options.initParams?.slideWidth as number,
+          slideHeight: options.initParams?.slideHeight as number,
+        });
+        if ("error" in buildResult) return c.json({ error: buildResult.error }, 400);
+        _revealBuildDir = buildResult.outputDir;
+      }
+      const result = deployToVercel(_revealBuildDir);
+      if ("error" in result) return c.json(result, 500);
       return c.json(result);
     } catch (err: any) {
       return c.json({ error: err.message }, 500);
